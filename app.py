@@ -6,6 +6,7 @@ Run with:  streamlit run app.py
 from __future__ import annotations
 
 import html
+import time
 
 import numpy as np
 import pandas as pd
@@ -1242,20 +1243,152 @@ def _report_bytes(table, headline, summary):
 
 
 # --------------------------------------------------------------------------- #
+# Cinematic Full-Screen Pre-Loader Splash (first load & live refresh)
+# --------------------------------------------------------------------------- #
+_SPLASH_HTML = """
+<style>
+@keyframes spinSlow { to { transform: rotate(360deg); } }
+@keyframes spinRev  { to { transform: rotate(-360deg); } }
+@keyframes corePulse {
+    0%, 100% { transform: scale(0.92); box-shadow: 0 0 24px rgba(56,189,248,0.55); }
+    50%      { transform: scale(1.12); box-shadow: 0 0 42px rgba(251,113,133,0.75); }
+}
+@keyframes barSlide {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+}
+.enso-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: #070B14;
+    background-image:
+        radial-gradient(circle at 30% 25%, rgba(14, 165, 233, 0.20), transparent 45%),
+        radial-gradient(circle at 72% 70%, rgba(244, 63, 94, 0.16), transparent 45%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    font-family: 'Inter', sans-serif;
+    color: #F8FAFC;
+}
+.splash-orbit {
+    position: relative;
+    width: 104px;
+    height: 104px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.splash-ring-1 {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    border-top-color: #38BDF8;
+    border-right-color: rgba(56, 189, 248, 0.35);
+    animation: spinSlow 1.9s linear infinite;
+}
+.splash-ring-2 {
+    position: absolute;
+    inset: 12px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    border-bottom-color: #FB7185;
+    border-left-color: rgba(251, 113, 133, 0.35);
+    animation: spinRev 2.5s linear infinite;
+}
+.splash-core {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #38BDF8 0%, #FB7185 100%);
+    animation: corePulse 1.8s ease-in-out infinite;
+}
+.splash-eyebrow {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #38BDF8;
+    font-weight: 600;
+}
+.splash-title {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 2.0rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    background: linear-gradient(135deg, #FFFFFF 0%, #BAE6FD 55%, #FDA4AF 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-top: -8px;
+}
+.splash-bar {
+    width: 240px;
+    height: 3px;
+    background: rgba(148, 163, 184, 0.18);
+    border-radius: 999px;
+    overflow: hidden;
+    position: relative;
+}
+.splash-bar-fill {
+    width: 42%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38BDF8, #FB7185);
+    animation: barSlide 1.35s ease-in-out infinite;
+}
+.splash-step {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.78rem;
+    color: #94A3B8;
+    letter-spacing: 0.02em;
+}
+</style>
+<div class="enso-splash">
+    <div class="splash-orbit">
+        <div class="splash-ring-1"></div>
+        <div class="splash-ring-2"></div>
+        <div class="splash-core"></div>
+    </div>
+    <div class="splash-eyebrow">CLIMATE INTELLIGENCE</div>
+    <div class="splash-title">El Niño × Sri Lanka</div>
+    <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+    <div class="splash-step">{step_text}</div>
+</div>
+"""
+
+_show_splash = not st.session_state.get("boot_done", False)
+_splash = st.empty() if _show_splash else None
+_boot_t0 = time.perf_counter()
+
+
+def _set_splash(msg: str) -> None:
+    if _splash is not None:
+        _splash.markdown(_SPLASH_HTML.replace("{step_text}", html.escape(msg)), unsafe_allow_html=True)
+
+
+# --------------------------------------------------------------------------- #
 # Load live data
 # --------------------------------------------------------------------------- #
+_set_splash("Syncing NOAA Pacific ONI, SOI & CPC Outlook…")
 try:
     oni_df, status, cpc_outlook, soi_df, nino34_df = load_enso()
 except Exception as exc:  # noqa: BLE001
+    if _splash is not None:
+        _splash.empty()
     st.error(f"Failed to load ENSO data (NOAA): {exc}")
     st.stop()
 
-with st.spinner("Syncing 25-district CHIRPS satellite analysis…"):
-    try:
-        D = load_core()
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"Could not build the district analysis: {exc}")
-        st.stop()
+_set_splash("Computing 25-district CHIRPS satellite analysis…")
+try:
+    D = load_core()
+except Exception as exc:  # noqa: BLE001
+    if _splash is not None:
+        _splash.empty()
+    st.error(f"Could not build the district analysis: {exc}")
+    st.stop()
 
 panel, composite, lag_df = D["panel"], D["comp"], D["lag"]
 imp, summary = D["imp"], D["summary"]
@@ -1264,11 +1397,20 @@ _dmi_end = D["dmi"]["date"].max() if len(D["dmi"]) else None
 _n34_end = nino34_df["date"].max() if len(nino34_df) else None
 _soi_end = soi_df["date"].max() if len(soi_df) else None
 
+_set_splash("Loading live wind, moisture & MJO telemetry…")
 lw_sum, lw_daily = load_live_weather(D["meta"])
 ocean_wind_df = load_ocean_wind()
 mjo_df = load_mjo()
 nino_boxes_df = load_nino_boxes()
 _mjo_end = mjo_df["date"].max() if len(mjo_df) else None
+
+if _splash is not None:
+    # Ensure a smooth minimum display time (~1.1s) so the animation never flickers
+    elapsed = time.perf_counter() - _boot_t0
+    if elapsed < 1.1:
+        time.sleep(1.1 - elapsed)
+    _splash.empty()
+    st.session_state["boot_done"] = True
 
 _watch = cpc_outlook.get("status") if cpc_outlook.get("available") else ""
 _is_developing = bool(status.developing_elnino and status.phase != "El Nino")
@@ -1461,6 +1603,7 @@ with st.sidebar:
     if st.button("Refresh live feeds", use_container_width=True):
         cache.clear_live_feeds()
         st.cache_data.clear()
+        st.session_state["boot_done"] = False
         st.rerun()
 
 # --------------------------------------------------------------------------- #
