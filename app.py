@@ -899,17 +899,66 @@ def compute_current_district_anomalies(panel_df: pd.DataFrame, lookback_months: 
     return agg[["region", "name", "anom_pct", "precip_mm"]], label
 
 
+def _interpolate_wind_grid(ocean_grid: pd.DataFrame, n_grid: int) -> pd.DataFrame:
+    """Bilinearly upsample the 6x6 Open-Meteo wind grid to an N x N synoptic field."""
+    from scipy.interpolate import RegularGridInterpolator
+
+    sub = ocean_grid.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"])
+    lats = np.sort(sub["lat"].unique())
+    lons = np.sort(sub["lon"].unique())
+    if len(lats) < 2 or len(lons) < 2:
+        return sub
+
+    piv_w = sub.pivot(index="lat", columns="lon", values="wind_max_kmh").reindex(index=lats, columns=lons).to_numpy(dtype=float)
+    piv_d = sub.pivot(index="lat", columns="lon", values="wind_dir_deg").reindex(index=lats, columns=lons).to_numpy(dtype=float)
+    piv_g = sub.pivot(index="lat", columns="lon", values="gust_max_kmh").reindex(index=lats, columns=lons).to_numpy(dtype=float)
+
+    flow_rad = np.deg2rad((piv_d + 180.0) % 360.0)
+    u = piv_w * np.sin(flow_rad)
+    v = piv_w * np.cos(flow_rad)
+
+    interp_u = RegularGridInterpolator((lats, lons), u, bounds_error=False, fill_value=None)
+    interp_v = RegularGridInterpolator((lats, lons), v, bounds_error=False, fill_value=None)
+    interp_g = RegularGridInterpolator((lats, lons), np.nan_to_num(piv_g, nan=piv_w), bounds_error=False, fill_value=None)
+
+    new_lats = np.linspace(lats.min(), lats.max(), n_grid)
+    new_lons = np.linspace(lons.min(), lons.max(), n_grid)
+    glat, glon = np.meshgrid(new_lats, new_lons, indexing="ij")
+    pts = np.column_stack([glat.ravel(), glon.ravel()])
+
+    ui = interp_u(pts)
+    vi = interp_v(pts)
+    gi = interp_g(pts)
+    spd = np.hypot(ui, vi)
+    flow_deg = (np.rad2deg(np.arctan2(ui, vi)) + 360.0) % 360.0
+    from_deg = (flow_deg + 180.0) % 360.0
+    dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    cards = [dirs[int((d + 22.5) // 45) % 8] for d in from_deg]
+
+    return pd.DataFrame(
+        dict(
+            lat=glat.ravel(),
+            lon=glon.ravel(),
+            wind_max_kmh=np.round(spd, 1),
+            gust_max_kmh=np.round(gi, 1),
+            wind_dir_deg=np.round(from_deg, 0),
+            wind_dir_card=cards,
+        )
+    )
+
+
 def make_wind_flow_map(
     lw_df: pd.DataFrame,
     geojson: dict,
     ocean_grid: pd.DataFrame | None = None,
     height: int = 340,
-    zoom: float = 5.85,
+    zoom: float = 5.6,
+    density: int = 8,
 ) -> go.Figure:
-    """Sri Lanka 25-district wind-speed map with synoptic wind-flow arrows across land & ocean.
+    """Sri Lanka wind-speed choropleth with thin, zoom-adaptive synoptic wind arrows.
 
-    Open-Meteo ``wind_dir_deg`` is the direction wind blows *from* (meteorological
-    convention), so each arrow points toward ``(wind_dir_deg + 180) % 360``.
+    Arrow count increases with ``density`` and arrow length scales inversely with
+    ``zoom`` so vectors stay sleek and legible at every zoom level.
     """
     df = lw_df.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"]).copy()
     fig = px.choropleth_map(
@@ -923,7 +972,7 @@ def make_wind_flow_map(
         map_style=MAP_STYLE,
         zoom=zoom,
         center=dict(lat=7.85, lon=80.72),
-        opacity=0.68,
+        opacity=0.66,
         hover_name="name",
         height=height,
         hover_data={
@@ -939,89 +988,70 @@ def make_wind_flow_map(
         },
     )
 
-    def _build_arrows(pts_df: pd.DataFrame, base_len: float, scale_len: float) -> tuple[list, list, list, list]:
-        s_lat: list[float | None] = []
-        s_lon: list[float | None] = []
-        h_lat: list[float | None] = []
-        h_lon: list[float | None] = []
-        if pts_df is None or pts_df.empty:
-            return s_lat, s_lon, h_lat, h_lon
-        sub = pts_df.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"])
-        max_w = max(float(sub["wind_max_kmh"].max()), 1.0) if len(sub) else 1.0
-        for _, r in sub.iterrows():
-            lat0, lon0 = float(r["lat"]), float(r["lon"])
-            w = float(r["wind_max_kmh"])
-            flow_rad = np.deg2rad((float(r["wind_dir_deg"]) + 180.0) % 360.0)
-            length = base_len + scale_len * min(1.0, w / max_w)
-            dlat = length * np.cos(flow_rad)
-            dlon = length * np.sin(flow_rad)
+    # Scale arrow geographic length inversely with map zoom so pixel size stays sleek
+    zoom_scale = 2.0 ** (5.6 - zoom)
+    base_len = 0.14 * zoom_scale
+    scale_len = 0.17 * zoom_scale
 
-            tail_lat, tail_lon = lat0 - 0.35 * dlat, lon0 - 0.35 * dlon
-            tip_lat, tip_lon = lat0 + 0.65 * dlat, lon0 + 0.65 * dlon
-            s_lat.extend([tail_lat, tip_lat, None])
-            s_lon.extend([tail_lon, tip_lon, None])
+    field_df = _interpolate_wind_grid(ocean_grid, density) if (ocean_grid is not None and not ocean_grid.empty) else df
+    sub = field_df.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"])
+    max_w = max(float(sub["wind_max_kmh"].max()), 1.0) if len(sub) else 1.0
 
-            barb_len = length * 0.36
-            for side in (-1, 1):
-                ang = flow_rad + np.pi + side * np.deg2rad(28.0)
-                h_lat.extend([tip_lat, tip_lat + barb_len * np.cos(ang), None])
-                h_lon.extend([tip_lon, tip_lon + barb_len * np.sin(ang), None])
-        return s_lat, s_lon, h_lat, h_lon
+    s_lat: list[float | None] = []
+    s_lon: list[float | None] = []
+    h_lat: list[float | None] = []
+    h_lon: list[float | None] = []
 
-    # 1) Synoptic ocean + regional grid arrows (luminous cyan over sea/region)
-    if ocean_grid is not None and not ocean_grid.empty:
-        os_lat, os_lon, oh_lat, oh_lon = _build_arrows(ocean_grid, base_len=0.22, scale_len=0.28)
-        ocean_color = "#38BDF8" if IS_DARK else "#0284C7"
-        fig.add_trace(
-            go.Scattermap(
-                lat=os_lat, lon=os_lon, mode="lines",
-                line=dict(color=ocean_color, width=2.0), opacity=0.82,
-                hoverinfo="skip", showlegend=False,
-            )
-        )
-        fig.add_trace(
-            go.Scattermap(
-                lat=oh_lat, lon=oh_lon, mode="lines",
-                line=dict(color=ocean_color, width=2.0), opacity=0.82,
-                hoverinfo="skip", showlegend=False,
-            )
-        )
-        # Subtle interactive hover anchors over ocean grid points
-        og_valid = ocean_grid.dropna(subset=["lat", "lon", "wind_max_kmh"])
-        fig.add_trace(
-            go.Scattermap(
-                lat=og_valid["lat"], lon=og_valid["lon"], mode="markers",
-                marker=dict(size=6, color=ocean_color, opacity=0.01),
-                customdata=og_valid[["wind_max_kmh", "gust_max_kmh", "wind_dir_card"]].values,
-                hovertemplate="<b>Ocean Grid (%{lat:.1f}°N, %{lon:.1f}°E)</b><br>"
-                "Wind: %{customdata[0]:.1f} km/h<br>Gust: %{customdata[1]:.1f} km/h<br>"
-                "From: %{customdata[2]}<extra></extra>",
-                showlegend=False,
-            )
-        )
+    for _, r in sub.iterrows():
+        lat0, lon0 = float(r["lat"]), float(r["lon"])
+        w = float(r["wind_max_kmh"])
+        flow_rad = np.deg2rad((float(r["wind_dir_deg"]) + 180.0) % 360.0)
+        length = base_len + scale_len * min(1.0, w / max_w)
+        dlat = length * np.cos(flow_rad)
+        dlon = length * np.sin(flow_rad)
 
-    # 2) Crisp high-contrast arrows over Sri Lanka districts
-    ds_lat, ds_lon, dh_lat, dh_lon = _build_arrows(df, base_len=0.13, scale_len=0.17)
-    land_color = "#F8FAFC" if IS_DARK else "#0F172A"
+        tail_lat, tail_lon = lat0 - 0.42 * dlat, lon0 - 0.42 * dlon
+        tip_lat, tip_lon = lat0 + 0.58 * dlat, lon0 + 0.58 * dlon
+        s_lat.extend([tail_lat, tip_lat, None])
+        s_lon.extend([tail_lon, tip_lon, None])
+
+        barb_len = length * 0.28
+        for side in (-1, 1):
+            ang = flow_rad + np.pi + side * np.deg2rad(23.0)
+            h_lat.extend([tip_lat, tip_lat + barb_len * np.cos(ang), None])
+            h_lon.extend([tip_lon, tip_lon + barb_len * np.sin(ang), None])
+
+    arrow_color = "#7DD3FC" if IS_DARK else "#0369A1"
     fig.add_trace(
         go.Scattermap(
-            lat=ds_lat, lon=ds_lon, mode="lines",
-            line=dict(color=land_color, width=2.2),
+            lat=s_lat, lon=s_lon, mode="lines",
+            line=dict(color=arrow_color, width=1.15), opacity=0.90,
             hoverinfo="skip", showlegend=False,
         )
     )
     fig.add_trace(
         go.Scattermap(
-            lat=dh_lat, lon=dh_lon, mode="lines",
-            line=dict(color=land_color, width=2.2),
+            lat=h_lat, lon=h_lon, mode="lines",
+            line=dict(color=arrow_color, width=1.15), opacity=0.90,
             hoverinfo="skip", showlegend=False,
+        )
+    )
+    fig.add_trace(
+        go.Scattermap(
+            lat=sub["lat"], lon=sub["lon"], mode="markers",
+            marker=dict(size=5, color=arrow_color, opacity=0.01),
+            customdata=sub[["wind_max_kmh", "gust_max_kmh", "wind_dir_card"]].values,
+            hovertemplate="<b>Wind Vector (%{lat:.1f}°N, %{lon:.1f}°E)</b><br>"
+            "Wind: %{customdata[0]:.1f} km/h<br>Gust: %{customdata[1]:.1f} km/h<br>"
+            "From: %{customdata[2]}<extra></extra>",
+            showlegend=False,
         )
     )
     fig.update_layout(
         margin=dict(l=0, r=0, t=0, b=0),
         coloraxis_colorbar=dict(
             title="km/h",
-            thickness=10,
+            thickness=9,
             len=0.72,
             tickfont=dict(size=10, color="#94A3B8"),
             title_font=dict(size=10, color="#94A3B8"),
@@ -1650,10 +1680,23 @@ if page == "Overview":
                 windiest = lw_sum.loc[lw_sum["gust_max_kmh"].idxmax(), "name"]
                 ui_card_header(
                     "Live Sri Lanka Wind Flow Map (Next 7 Days)",
-                    f"Arrows show wind flow direction (blowing from {dom_dir_mode}) · Peak gusts {max_gust:.0f} km/h ({windiest}).",
+                    f"Thin synoptic arrows (blowing from {dom_dir_mode}) · Peak gusts {max_gust:.0f} km/h ({windiest}).",
                 )
+                wind_zoom_lvl = (
+                    st.segmented_control(
+                        "Wind zoom & arrow density",
+                        ["Regional", "Island", "Close-Up"],
+                        default="Regional",
+                        key="home_wind_zoom",
+                        label_visibility="collapsed",
+                    )
+                    if hasattr(st, "segmented_control")
+                    else st.radio("Wind zoom", ["Regional", "Island", "Close-Up"], horizontal=True, key="home_wind_zoom", label_visibility="collapsed")
+                )
+                _wz_cfg = {"Regional": (5.5, 8), "Island": (6.4, 12), "Close-Up": (7.3, 16)}
+                _wz, _wd = _wz_cfg.get(wind_zoom_lvl or "Regional", (5.5, 8))
                 if D.get("geojson") is not None:
-                    fig_wind = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=330, zoom=5.6)
+                    fig_wind = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=330, zoom=_wz, density=_wd)
                     st.plotly_chart(fig_wind, use_container_width=True, theme=None, config={"displayModeBar": False})
                 wm1, wm2, wm3 = st.columns(3)
                 wm1.metric("Dominant From", dom_dir_mode)
@@ -1971,7 +2014,19 @@ elif page == "Live Forecast & Stress":
             with mc_r:
                 if D.get("geojson") is not None:
                     if lw_layer == "wind_max_kmh":
-                        fig_lw = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=540, zoom=6.0)
+                        lw_wz = (
+                            st.segmented_control(
+                                "Zoom & arrow density",
+                                ["Regional", "Island", "Close-Up"],
+                                default="Island",
+                                key="lw_wind_zoom",
+                                label_visibility="collapsed",
+                            )
+                            if hasattr(st, "segmented_control")
+                            else st.radio("Zoom", ["Regional", "Island", "Close-Up"], index=1, horizontal=True, key="lw_wind_zoom", label_visibility="collapsed")
+                        )
+                        _lz, _ld = {"Regional": (5.6, 8), "Island": (6.4, 12), "Close-Up": (7.4, 16)}.get(lw_wz or "Island", (6.4, 12))
+                        fig_lw = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=520, zoom=_lz, density=_ld)
                     else:
                         fig_lw = px.choropleth_map(
                             lw_sum, geojson=D["geojson"], locations="region", featureidkey="properties.shapeName",
