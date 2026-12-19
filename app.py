@@ -649,6 +649,71 @@ section[data-testid="stSidebar"] > div:first-child {
     text-decoration: underline;
 }
 
+/* Smooth Staggered Landing Entrance Animations */
+@keyframes fadeUpIn {
+    0% {
+        opacity: 0;
+        transform: translateY(16px);
+        filter: blur(4px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+        filter: blur(0);
+    }
+}
+@keyframes heroGlowDrift {
+    0%, 100% { transform: translate(0px, 0px) scale(1); opacity: 0.9; }
+    50%      { transform: translate(-22px, 14px) scale(1.08); opacity: 1; }
+}
+@keyframes heroSheen {
+    0%   { transform: translateX(-120%) skewX(-20deg); opacity: 0; }
+    30%  { opacity: 0.45; }
+    100% { transform: translateX(220%) skewX(-20deg); opacity: 0; }
+}
+.hero-card {
+    animation: fadeUpIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.hero-card::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 45%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+    pointer-events: none;
+    animation: heroSheen 1.6s cubic-bezier(0.22, 1, 0.36, 1) 0.25s 1 both;
+}
+.hero-glow {
+    animation: heroGlowDrift 10s ease-in-out infinite;
+}
+.kpi-card {
+    animation: fadeUpIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.kpi-card:nth-child(1) { animation-delay: 0.06s; }
+.kpi-card:nth-child(2) { animation-delay: 0.12s; }
+.kpi-card:nth-child(3) { animation-delay: 0.18s; }
+.kpi-card:nth-child(4) { animation-delay: 0.24s; }
+.kpi-card:nth-child(5) { animation-delay: 0.30s; }
+.page-header {
+    animation: fadeUpIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    animation: fadeUpIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.24s both;
+    transition: border-color 0.22s ease, box-shadow 0.22s ease;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:hover {
+    border-color: rgba(56, 189, 248, 0.28) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .hero-card, .hero-card::after, .hero-glow, .kpi-card, .page-header,
+    [data-testid="stVerticalBlockBorderWrapper"], .status-dot {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
