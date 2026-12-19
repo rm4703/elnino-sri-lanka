@@ -899,6 +899,104 @@ def compute_current_district_anomalies(panel_df: pd.DataFrame, lookback_months: 
     return agg[["region", "name", "anom_pct", "precip_mm"]], label
 
 
+def make_wind_flow_map(lw_df: pd.DataFrame, geojson: dict, height: int = 340, zoom: float = 5.85) -> go.Figure:
+    """Sri Lanka 25-district spatial wind-speed map with meteorological wind-flow arrows.
+
+    Open-Meteo ``wind_dir_deg`` is the direction wind blows *from* (meteorological
+    convention), so each arrow points toward ``(wind_dir_deg + 180) % 360``.
+    """
+    df = lw_df.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"]).copy()
+    fig = px.choropleth_map(
+        df,
+        geojson=geojson,
+        locations="region",
+        featureidkey="properties.shapeName",
+        color="wind_max_kmh",
+        color_continuous_scale="Teal" if IS_DARK else "YlGnBu",
+        range_color=(5, max(35.0, float(df["wind_max_kmh"].max()) if len(df) else 35.0)),
+        map_style=MAP_STYLE,
+        zoom=zoom,
+        center=dict(lat=7.85, lon=80.72),
+        opacity=0.68,
+        hover_name="name",
+        height=height,
+        hover_data={
+            "wind_max_kmh": ":.1f",
+            "gust_max_kmh": ":.1f",
+            "wind_dir_card": True,
+            "region": False,
+        },
+        labels={
+            "wind_max_kmh": "Wind (km/h)",
+            "gust_max_kmh": "Gust (km/h)",
+            "wind_dir_card": "From",
+        },
+    )
+
+    # Build vector arrow shafts & V-barbs for every district centroid
+    shaft_lats: list[float | None] = []
+    shaft_lons: list[float | None] = []
+    head_lats: list[float | None] = []
+    head_lons: list[float | None] = []
+
+    max_w = max(float(df["wind_max_kmh"].max()), 1.0) if len(df) else 1.0
+    for _, r in df.iterrows():
+        lat0, lon0 = float(r["lat"]), float(r["lon"])
+        w = float(r["wind_max_kmh"])
+        # Meteorological 'from' -> vector 'blowing toward'
+        flow_rad = np.deg2rad((float(r["wind_dir_deg"]) + 180.0) % 360.0)
+        length = 0.14 + 0.18 * min(1.0, w / max_w)
+        dlat = length * np.cos(flow_rad)
+        dlon = length * np.sin(flow_rad)
+
+        tail_lat, tail_lon = lat0 - 0.35 * dlat, lon0 - 0.35 * dlon
+        tip_lat, tip_lon = lat0 + 0.65 * dlat, lon0 + 0.65 * dlon
+        shaft_lats.extend([tail_lat, tip_lat, None])
+        shaft_lons.extend([tail_lon, tip_lon, None])
+
+        # Two arrowhead barbs angled +-28 deg back from tip
+        barb_len = length * 0.38
+        for side in (-1, 1):
+            ang = flow_rad + np.pi + side * np.deg2rad(28.0)
+            b_lat = tip_lat + barb_len * np.cos(ang)
+            b_lon = tip_lon + barb_len * np.sin(ang)
+            head_lats.extend([tip_lat, b_lat, None])
+            head_lons.extend([tip_lon, b_lon, None])
+
+    arrow_color = "#F8FAFC" if IS_DARK else "#0F172A"
+    fig.add_trace(
+        go.Scattermap(
+            lat=shaft_lats,
+            lon=shaft_lons,
+            mode="lines",
+            line=dict(color=arrow_color, width=2.3),
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+    fig.add_trace(
+        go.Scattermap(
+            lat=head_lats,
+            lon=head_lons,
+            mode="lines",
+            line=dict(color=arrow_color, width=2.3),
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=0, b=0),
+        coloraxis_colorbar=dict(
+            title="km/h",
+            thickness=10,
+            len=0.72,
+            tickfont=dict(size=10, color="#94A3B8"),
+            title_font=dict(size=10, color="#94A3B8"),
+        ),
+    )
+    return fig
+
+
 def make_mini_choropleth(df_anom: pd.DataFrame, geojson: dict, height: int = 330) -> go.Figure:
     fig = px.choropleth_map(
         df_anom,
@@ -1512,30 +1610,14 @@ if page == "Overview":
                 max_gust = float(lw_sum["gust_max_kmh"].max())
                 windiest = lw_sum.loc[lw_sum["gust_max_kmh"].idxmax(), "name"]
                 ui_card_header(
-                    "Live Monsoon Wind Compass (Next 7 Days)",
-                    f"Dominant flow: {dom_dir_mode} · Peak gusts up to {max_gust:.0f} km/h ({windiest}).",
+                    "Live Sri Lanka Wind Flow Map (Next 7 Days)",
+                    f"Arrows show wind flow direction (blowing from {dom_dir_mode}) · Peak gusts {max_gust:.0f} km/h ({windiest}).",
                 )
-                # Polar wind rose across all 25 districts
-                fig_wind = px.scatter_polar(
-                    lw_sum.dropna(subset=["wind_dir_deg", "wind_max_kmh"]),
-                    r="wind_max_kmh",
-                    theta="wind_dir_deg",
-                    size="gust_max_kmh",
-                    color="zone",
-                    hover_name="name",
-                    hover_data={"wind_max_kmh": ":.1f", "gust_max_kmh": ":.1f", "wind_dir_card": True, "wind_dir_deg": False},
-                    height=310,
-                    color_discrete_sequence=["#38BDF8", "#FB7185", "#34D399", "#FBBF24", "#A78BFA", "#2DD4BF"],
-                )
-                fig_wind.update_polars(
-                    bgcolor=POLAR_BG,
-                    angularaxis=dict(direction="clockwise", rotation=90, gridcolor="rgba(148,163,184,0.16)"),
-                    radialaxis=dict(gridcolor="rgba(148,163,184,0.16)", ticksuffix=" km/h", tickfont=dict(size=10)),
-                )
-                fig_wind.update_layout(margin=dict(t=24, b=12, l=16, r=16), showlegend=False)
-                st.plotly_chart(fig_wind, use_container_width=True, theme=None, config={"displayModeBar": False})
+                if D.get("geojson") is not None:
+                    fig_wind = make_wind_flow_map(lw_sum, D["geojson"], height=330, zoom=5.8)
+                    st.plotly_chart(fig_wind, use_container_width=True, theme=None, config={"displayModeBar": False})
                 wm1, wm2, wm3 = st.columns(3)
-                wm1.metric("Dominant Wind", dom_dir_mode)
+                wm1.metric("Dominant From", dom_dir_mode)
                 wm2.metric("Mean Max Wind", f"{lw_sum['wind_max_kmh'].mean():.1f} km/h")
                 wm3.metric("Peak Gust (7d)", f"{max_gust:.0f} km/h")
 
@@ -1849,18 +1931,21 @@ elif page == "Live Forecast & Stress":
 
             with mc_r:
                 if D.get("geojson") is not None:
-                    fig_lw = px.choropleth_map(
-                        lw_sum, geojson=D["geojson"], locations="region", featureidkey="properties.shapeName",
-                        color=lw_layer, color_continuous_scale=cmap_lw, range_color=rng_lw,
-                        map_style=MAP_STYLE, zoom=6.4, center=dict(lat=7.85, lon=80.7),
-                        opacity=0.88, hover_name="name", height=540,
-                        hover_data={
-                            "rain_7d_mm": ":.1f", "heat_index_max_c": ":.1f",
-                            "soil_moisture_pct": ":.1f", "heat_status": True, "region": False,
-                        },
-                        labels={lw_layer: clbl_lw},
-                    )
-                    fig_lw.update_layout(margin=dict(l=0, r=0, t=0, b=0))
+                    if lw_layer == "wind_max_kmh":
+                        fig_lw = make_wind_flow_map(lw_sum, D["geojson"], height=540, zoom=6.4)
+                    else:
+                        fig_lw = px.choropleth_map(
+                            lw_sum, geojson=D["geojson"], locations="region", featureidkey="properties.shapeName",
+                            color=lw_layer, color_continuous_scale=cmap_lw, range_color=rng_lw,
+                            map_style=MAP_STYLE, zoom=6.4, center=dict(lat=7.85, lon=80.7),
+                            opacity=0.88, hover_name="name", height=540,
+                            hover_data={
+                                "rain_7d_mm": ":.1f", "heat_index_max_c": ":.1f",
+                                "soil_moisture_pct": ":.1f", "heat_status": True, "region": False,
+                            },
+                            labels={lw_layer: clbl_lw},
+                        )
+                        fig_lw.update_layout(margin=dict(l=0, r=0, t=0, b=0))
                     st.plotly_chart(fig_lw, use_container_width=True, theme=None, config={"displayModeBar": False})
 
         # 14-Day District Forecast Explorer
