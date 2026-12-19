@@ -1433,6 +1433,7 @@ PAGES = [
     "Sector Impacts",
     "ENSO Events",
     "Ocean Drivers",
+    "Emergency Contacts",
     "Methods",
 ]
 
@@ -1447,6 +1448,7 @@ PAGE_ICONS = [
     "bar-chart-line",
     "calendar-range",
     "water",
+    "telephone-fill",
     "journal-text",
 ]
 
@@ -1461,6 +1463,7 @@ PAGE_INTRO = {
     "Sector Impacts": "Comparative 0–100 heuristic exposure scores for drought, floods, agriculture, and hydropower across all 25 districts.",
     "ENSO Events": "Event-aligned developing-year rainfall response (Y0 → Y1) and Eastern- vs Central-Pacific flavour comparison.",
     "Ocean Drivers": "Disentangling Pacific ENSO, Indian Ocean Dipole (IOD), and Madden–Julian Oscillation (MJO) drivers.",
+    "Emergency Contacts": "Official Sri Lanka disaster, weather, landslide, and flood response hotlines, addresses, and portals.",
     "Methods": "Data sources, statistical testing, key empirical findings, and transparent limitations.",
 }
 
@@ -1587,6 +1590,18 @@ with st.sidebar:
         <div class="sb-card">
             <div class="sb-row"><span>Drought (SPI-6 &lt; −1)</span><strong>{in_drought} / 25</strong></div>
             <div class="sb-chip-wrap">{top_chips}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="sb-section-label">Emergency Hotlines (SL)</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div class="sb-card" style="border-left: 3px solid #FB7185;">
+            <div class="sb-row"><span>DMC Disaster (24/7)</span><strong><a href="tel:117" style="color:#FB7185;text-decoration:none;">117</a></strong></div>
+            <div class="sb-row"><span>Suwa Seriya Ambulance</span><strong><a href="tel:1990" style="color:#38BDF8;text-decoration:none;">1990</a></strong></div>
+            <div class="sb-row"><span>Police / Fire</span><strong>119 · 110</strong></div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1947,6 +1962,18 @@ if page == "Overview":
                 mm1.metric("Avg Humidity", f"{mean_rh:.0f}%")
                 mm2.metric("Avg Soil Moisture", f"{mean_sm:.0f}%")
                 mm3.metric("7d Rain − ET₀", f"{mean_wb:+.0f} mm")
+
+    # Compact Emergency Quick-Strip at bottom of Home Page
+    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+    ui_callout(
+        "Sri Lanka Weather & Disaster Emergency Contacts",
+        "<b>Disaster Management Centre (DMC):</b> <a href='tel:117' style='color:#FB7185;font-weight:700;'>117</a> (24/7) · "
+        "<b>Dept. of Meteorology:</b> <a href='tel:+94112686686' style='color:#38BDF8;'>+94 11 268 6686</a> (<a href='https://meteo.gov.lk' target='_blank' style='color:#38BDF8;'>meteo.gov.lk</a>) · "
+        "<b>NBRO Landslides:</b> +94 11 258 8946 · <b>Irrigation Dept.:</b> +94 11 258 1162 · "
+        "<b>Ambulance:</b> 1990 · <b>Police:</b> 119. "
+        "See the <b>Emergency Contacts</b> tab for full addresses and portals.",
+        tone="rose",
+    )
 
 
 # =========================================================================== #
@@ -3191,7 +3218,95 @@ elif page == "Ocean Drivers":
 
 
 # =========================================================================== #
-# PAGE 9: Methods
+# PAGE 10: Sri Lanka Emergency Authorities & Contacts
+# =========================================================================== #
+elif page == "Emergency Contacts":
+    ui_page_header("Sri Lanka Emergency Authorities & Official Contacts", PAGE_INTRO[page])
+
+    ui_callout(
+        "Official Warnings First",
+        "This dashboard is an independent analytical aid. During heavy rainfall, floods, landslides, droughts, or severe heat, "
+        "always follow official advisories from the <b>Disaster Management Centre (DMC)</b>, <b>Department of Meteorology</b>, "
+        "<b>NBRO</b>, and <b>Department of Irrigation</b>.",
+        tone="rose",
+    )
+
+    # 4 Quick-Dial National Hotlines
+    h1, h2, h3, h4 = st.columns(4)
+    hotlines = [
+        (h1, "DMC Disaster Hotline", "117", "24/7 Emergency Operations", "#FB7185", "tel:117"),
+        (h2, "Suwa Seriya Ambulance", "1990", "Free 24/7 Pre-Hospital Care", "#38BDF8", "tel:1990"),
+        (h3, "Sri Lanka Police", "119", "24/7 Police Emergency", "#FBBF24", "tel:119"),
+        (h4, "Fire & Rescue", "110", "Fire & Rescue Services", "#34D399", "tel:110"),
+    ]
+    for col, title, num, sub, color, href in hotlines:
+        col.markdown(
+            f"""
+            <div class="kpi-card">
+                <div class="kpi-accent-bar" style="background: linear-gradient(90deg, {color}, transparent);"></div>
+                <div class="kpi-label">{html.escape(title)}</div>
+                <div class="kpi-value"><a href="{href}" style="color:{color};text-decoration:none;">{num}</a></div>
+                <div class="kpi-sub">{html.escape(sub)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+
+    # 2x2 Bento Grid of Official Authorities
+    a1, a2 = st.columns(2)
+    with a1:
+        with st.container(border=True):
+            ui_card_header("Disaster Management Centre (DMC)", "Floods, cyclones, drought relief & 24/7 national coordination.")
+            st.markdown(
+                """
+- **Address:** 120/2, Vidya Mawatha, Colombo 07, Sri Lanka
+- **24/7 Hotline:** **117**
+- **Emergency Operations Centre (EOC):** +94 11 213 6222 / +94 11 267 0002
+- **General Line:** +94 11 213 6136
+- **Email:** `eoc@dmc.gov.lk` / `info@dmc.gov.lk`
+- **Portal:** [www.dmc.gov.lk](https://www.dmc.gov.lk)
+                """
+            )
+        with st.container(border=True):
+            ui_card_header("National Building Research Organisation (NBRO)", "Landslide early warnings, slope monitoring & hill-country advisories.")
+            st.markdown(
+                """
+- **Address:** 99/1, Jawatta Road, Colombo 05, Sri Lanka
+- **Telephone:** +94 11 258 8946
+- **Role:** Issues Level 1 (Watch), Level 2 (Alert), and Level 3 (Evacuation) landslide warnings across high-risk districts (Ratnapura, Kalutara, Kegalle, Kandy, Nuwara Eliya, Badulla, Matale, Matara, Galle).
+- **Portal:** [www.nbro.gov.lk](https://www.nbro.gov.lk)
+                """
+            )
+
+    with a2:
+        with st.container(border=True):
+            ui_card_header("Department of Meteorology, Sri Lanka", "Official weather forecasts, severe rain, wind & heatwave advisories.")
+            st.markdown(
+                """
+- **Address:** 383, Bauddhaloka Mawatha, Colombo 07, Sri Lanka
+- **Weather Inquiries Hotline:** +94 11 268 6686
+- **Main Lines:** +94 11 269 4846 / +94 11 269 4847
+- **Additional Lines:** +94 11 268 2669 / +94 11 268 1647
+- **Portal:** [meteo.gov.lk](https://meteo.gov.lk)
+                """
+            )
+        with st.container(border=True):
+            ui_card_header("Department of Irrigation, Sri Lanka", "River basin flood levels, major reservoir storage & spill-gate alerts.")
+            st.markdown(
+                """
+- **Address:** P.O. Box 1138, No. 230, Bauddhaloka Mawatha, Colombo 07, Sri Lanka
+- **Telephone:** +94 11 258 1162 / +94 11 258 4984
+- **Email:** `info@irrigation.gov.lk`
+- **Role:** Real-time water-level monitoring for Kelani, Kalu, Gin, Nilwala, Mahaweli, and dry-zone irrigation tanks.
+- **Portal:** [www.irrigation.gov.lk](https://www.irrigation.gov.lk)
+                """
+            )
+
+
+# =========================================================================== #
+# PAGE 11: Methods
 # =========================================================================== #
 elif page == "Methods":
     ui_page_header("Methodology, Key Findings & Limitations", PAGE_INTRO[page])
