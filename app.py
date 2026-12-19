@@ -57,9 +57,9 @@ def _detect_system_theme() -> str:
     return "dark"
 
 
-THEME_MODE = st.session_state.get("theme_mode", "Auto")
-if THEME_MODE not in ("Auto", "Dark", "Light"):
-    THEME_MODE = "Auto"
+THEME_MODE = st.session_state.get("theme_mode", "Dark")
+if THEME_MODE not in ("Dark", "Auto", "Light"):
+    THEME_MODE = "Dark"
 IS_DARK = (THEME_MODE == "Dark") or (THEME_MODE == "Auto" and _detect_system_theme() == "dark")
 
 MAP_STYLE = "carto-darkmatter" if IS_DARK else "carto-positron"
@@ -1218,7 +1218,7 @@ with st.sidebar:
     if hasattr(st, "segmented_control"):
         st.segmented_control(
             "Appearance",
-            ["Auto", "Dark", "Light"],
+            ["Dark", "Auto", "Light"],
             default=THEME_MODE,
             key="theme_mode",
             label_visibility="collapsed",
@@ -1226,8 +1226,8 @@ with st.sidebar:
     else:
         st.radio(
             "Appearance",
-            ["Auto", "Dark", "Light"],
-            index=["Auto", "Dark", "Light"].index(THEME_MODE),
+            ["Dark", "Auto", "Light"],
+            index=["Dark", "Auto", "Light"].index(THEME_MODE),
             key="theme_mode",
             horizontal=True,
             label_visibility="collapsed",
