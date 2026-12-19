@@ -38,3 +38,28 @@ def put(name: str, params: dict[str, Any], payload: Any) -> None:
         path.write_text(json.dumps(payload))
     except OSError:
         pass  # cache is best-effort
+
+
+LIVE_FEED_PREFIXES = (
+    "oni_",
+    "soi_",
+    "nino34_",
+    "nino_",
+    "cpc_",
+    "dmi_",
+    "mjo_omi_",
+    "openmeteo_fc_",
+)
+
+
+def clear_live_feeds() -> int:
+    """Remove volatile live-feed disk caches while preserving heavy CHIRPS/GeoJSON/MODIS files."""
+    removed = 0
+    for p in CACHE_DIR.glob("*.json"):
+        if p.name.startswith(LIVE_FEED_PREFIXES):
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
