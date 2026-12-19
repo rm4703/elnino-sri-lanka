@@ -49,6 +49,7 @@ LIVE_FEED_PREFIXES = (
     "dmi_",
     "mjo_omi_",
     "openmeteo_fc_",
+    "openmeteo_ocean_wind_",
 )
 
 

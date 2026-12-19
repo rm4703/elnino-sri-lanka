@@ -899,8 +899,14 @@ def compute_current_district_anomalies(panel_df: pd.DataFrame, lookback_months: 
     return agg[["region", "name", "anom_pct", "precip_mm"]], label
 
 
-def make_wind_flow_map(lw_df: pd.DataFrame, geojson: dict, height: int = 340, zoom: float = 5.85) -> go.Figure:
-    """Sri Lanka 25-district spatial wind-speed map with meteorological wind-flow arrows.
+def make_wind_flow_map(
+    lw_df: pd.DataFrame,
+    geojson: dict,
+    ocean_grid: pd.DataFrame | None = None,
+    height: int = 340,
+    zoom: float = 5.85,
+) -> go.Figure:
+    """Sri Lanka 25-district wind-speed map with synoptic wind-flow arrows across land & ocean.
 
     Open-Meteo ``wind_dir_deg`` is the direction wind blows *from* (meteorological
     convention), so each arrow points toward ``(wind_dir_deg + 180) % 360``.
@@ -933,55 +939,82 @@ def make_wind_flow_map(lw_df: pd.DataFrame, geojson: dict, height: int = 340, zo
         },
     )
 
-    # Build vector arrow shafts & V-barbs for every district centroid
-    shaft_lats: list[float | None] = []
-    shaft_lons: list[float | None] = []
-    head_lats: list[float | None] = []
-    head_lons: list[float | None] = []
+    def _build_arrows(pts_df: pd.DataFrame, base_len: float, scale_len: float) -> tuple[list, list, list, list]:
+        s_lat: list[float | None] = []
+        s_lon: list[float | None] = []
+        h_lat: list[float | None] = []
+        h_lon: list[float | None] = []
+        if pts_df is None or pts_df.empty:
+            return s_lat, s_lon, h_lat, h_lon
+        sub = pts_df.dropna(subset=["lat", "lon", "wind_max_kmh", "wind_dir_deg"])
+        max_w = max(float(sub["wind_max_kmh"].max()), 1.0) if len(sub) else 1.0
+        for _, r in sub.iterrows():
+            lat0, lon0 = float(r["lat"]), float(r["lon"])
+            w = float(r["wind_max_kmh"])
+            flow_rad = np.deg2rad((float(r["wind_dir_deg"]) + 180.0) % 360.0)
+            length = base_len + scale_len * min(1.0, w / max_w)
+            dlat = length * np.cos(flow_rad)
+            dlon = length * np.sin(flow_rad)
 
-    max_w = max(float(df["wind_max_kmh"].max()), 1.0) if len(df) else 1.0
-    for _, r in df.iterrows():
-        lat0, lon0 = float(r["lat"]), float(r["lon"])
-        w = float(r["wind_max_kmh"])
-        # Meteorological 'from' -> vector 'blowing toward'
-        flow_rad = np.deg2rad((float(r["wind_dir_deg"]) + 180.0) % 360.0)
-        length = 0.14 + 0.18 * min(1.0, w / max_w)
-        dlat = length * np.cos(flow_rad)
-        dlon = length * np.sin(flow_rad)
+            tail_lat, tail_lon = lat0 - 0.35 * dlat, lon0 - 0.35 * dlon
+            tip_lat, tip_lon = lat0 + 0.65 * dlat, lon0 + 0.65 * dlon
+            s_lat.extend([tail_lat, tip_lat, None])
+            s_lon.extend([tail_lon, tip_lon, None])
 
-        tail_lat, tail_lon = lat0 - 0.35 * dlat, lon0 - 0.35 * dlon
-        tip_lat, tip_lon = lat0 + 0.65 * dlat, lon0 + 0.65 * dlon
-        shaft_lats.extend([tail_lat, tip_lat, None])
-        shaft_lons.extend([tail_lon, tip_lon, None])
+            barb_len = length * 0.36
+            for side in (-1, 1):
+                ang = flow_rad + np.pi + side * np.deg2rad(28.0)
+                h_lat.extend([tip_lat, tip_lat + barb_len * np.cos(ang), None])
+                h_lon.extend([tip_lon, tip_lon + barb_len * np.sin(ang), None])
+        return s_lat, s_lon, h_lat, h_lon
 
-        # Two arrowhead barbs angled +-28 deg back from tip
-        barb_len = length * 0.38
-        for side in (-1, 1):
-            ang = flow_rad + np.pi + side * np.deg2rad(28.0)
-            b_lat = tip_lat + barb_len * np.cos(ang)
-            b_lon = tip_lon + barb_len * np.sin(ang)
-            head_lats.extend([tip_lat, b_lat, None])
-            head_lons.extend([tip_lon, b_lon, None])
+    # 1) Synoptic ocean + regional grid arrows (luminous cyan over sea/region)
+    if ocean_grid is not None and not ocean_grid.empty:
+        os_lat, os_lon, oh_lat, oh_lon = _build_arrows(ocean_grid, base_len=0.22, scale_len=0.28)
+        ocean_color = "#38BDF8" if IS_DARK else "#0284C7"
+        fig.add_trace(
+            go.Scattermap(
+                lat=os_lat, lon=os_lon, mode="lines",
+                line=dict(color=ocean_color, width=2.0), opacity=0.82,
+                hoverinfo="skip", showlegend=False,
+            )
+        )
+        fig.add_trace(
+            go.Scattermap(
+                lat=oh_lat, lon=oh_lon, mode="lines",
+                line=dict(color=ocean_color, width=2.0), opacity=0.82,
+                hoverinfo="skip", showlegend=False,
+            )
+        )
+        # Subtle interactive hover anchors over ocean grid points
+        og_valid = ocean_grid.dropna(subset=["lat", "lon", "wind_max_kmh"])
+        fig.add_trace(
+            go.Scattermap(
+                lat=og_valid["lat"], lon=og_valid["lon"], mode="markers",
+                marker=dict(size=6, color=ocean_color, opacity=0.01),
+                customdata=og_valid[["wind_max_kmh", "gust_max_kmh", "wind_dir_card"]].values,
+                hovertemplate="<b>Ocean Grid (%{lat:.1f}°N, %{lon:.1f}°E)</b><br>"
+                "Wind: %{customdata[0]:.1f} km/h<br>Gust: %{customdata[1]:.1f} km/h<br>"
+                "From: %{customdata[2]}<extra></extra>",
+                showlegend=False,
+            )
+        )
 
-    arrow_color = "#F8FAFC" if IS_DARK else "#0F172A"
+    # 2) Crisp high-contrast arrows over Sri Lanka districts
+    ds_lat, ds_lon, dh_lat, dh_lon = _build_arrows(df, base_len=0.13, scale_len=0.17)
+    land_color = "#F8FAFC" if IS_DARK else "#0F172A"
     fig.add_trace(
         go.Scattermap(
-            lat=shaft_lats,
-            lon=shaft_lons,
-            mode="lines",
-            line=dict(color=arrow_color, width=2.3),
-            hoverinfo="skip",
-            showlegend=False,
+            lat=ds_lat, lon=ds_lon, mode="lines",
+            line=dict(color=land_color, width=2.2),
+            hoverinfo="skip", showlegend=False,
         )
     )
     fig.add_trace(
         go.Scattermap(
-            lat=head_lats,
-            lon=head_lons,
-            mode="lines",
-            line=dict(color=arrow_color, width=2.3),
-            hoverinfo="skip",
-            showlegend=False,
+            lat=dh_lat, lon=dh_lon, mode="lines",
+            line=dict(color=land_color, width=2.2),
+            hoverinfo="skip", showlegend=False,
         )
     )
     fig.update_layout(
@@ -1093,6 +1126,11 @@ def load_live_weather(meta: dict):
     return live_weather.fetch_district_forecast(meta, days=14)
 
 
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def load_ocean_wind():
+    return live_weather.fetch_ocean_wind_grid()
+
+
 @st.cache_data(ttl=12 * 3600, show_spinner=False)
 def load_mjo():
     return mjo.fetch_mjo()
@@ -1132,6 +1170,7 @@ _n34_end = nino34_df["date"].max() if len(nino34_df) else None
 _soi_end = soi_df["date"].max() if len(soi_df) else None
 
 lw_sum, lw_daily = load_live_weather(D["meta"])
+ocean_wind_df = load_ocean_wind()
 mjo_df = load_mjo()
 nino_boxes_df = load_nino_boxes()
 _mjo_end = mjo_df["date"].max() if len(mjo_df) else None
@@ -1614,7 +1653,7 @@ if page == "Overview":
                     f"Arrows show wind flow direction (blowing from {dom_dir_mode}) · Peak gusts {max_gust:.0f} km/h ({windiest}).",
                 )
                 if D.get("geojson") is not None:
-                    fig_wind = make_wind_flow_map(lw_sum, D["geojson"], height=330, zoom=5.8)
+                    fig_wind = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=330, zoom=5.6)
                     st.plotly_chart(fig_wind, use_container_width=True, theme=None, config={"displayModeBar": False})
                 wm1, wm2, wm3 = st.columns(3)
                 wm1.metric("Dominant From", dom_dir_mode)
@@ -1932,7 +1971,7 @@ elif page == "Live Forecast & Stress":
             with mc_r:
                 if D.get("geojson") is not None:
                     if lw_layer == "wind_max_kmh":
-                        fig_lw = make_wind_flow_map(lw_sum, D["geojson"], height=540, zoom=6.4)
+                        fig_lw = make_wind_flow_map(lw_sum, D["geojson"], ocean_grid=ocean_wind_df, height=540, zoom=6.0)
                     else:
                         fig_lw = px.choropleth_map(
                             lw_sum, geojson=D["geojson"], locations="region", featureidkey="properties.shapeName",

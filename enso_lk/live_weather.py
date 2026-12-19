@@ -174,3 +174,64 @@ def fetch_district_forecast(
             )
 
     return pd.DataFrame(sum_rows), pd.DataFrame(daily_rows)
+
+
+def fetch_ocean_wind_grid(max_age_hours: float = 3.0) -> pd.DataFrame:
+    """Fetch a 6x6 synoptic wind grid covering Sri Lanka & surrounding Indian Ocean.
+
+    Covers lat 5.2..10.2 N, lon 78.2..83.2 E in a single batched Open-Meteo call
+    so wind-flow arrows span both land and the surrounding ocean seamlessly.
+    """
+    grid_lats = np.linspace(5.2, 10.2, 6)
+    grid_lons = np.linspace(78.2, 83.2, 6)
+    pts = [(round(float(la), 2), round(float(lo), 2)) for la in grid_lats for lo in grid_lons]
+
+    cached = cache.get("openmeteo_ocean_wind_v1", {"n": len(pts)}, max_age_hours)
+    if cached is not None:
+        payload = cached
+    else:
+        params = {
+            "latitude": ",".join(f"{la:.2f}" for la, _ in pts),
+            "longitude": ",".join(f"{lo:.2f}" for _, lo in pts),
+            "daily": "wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant",
+            "forecast_days": 7,
+            "timezone": "Asia/Colombo",
+        }
+        try:
+            resp = requests.get(FORECAST_URL, params=params, timeout=25)
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, dict):
+                payload = [payload]
+            cache.put("openmeteo_ocean_wind_v1", {"n": len(pts)}, payload)
+        except (requests.RequestException, ValueError):
+            return pd.DataFrame()
+
+    if not isinstance(payload, list) or len(payload) != len(pts):
+        return pd.DataFrame()
+
+    rows = []
+    for (la, lo), item in zip(pts, payload):
+        d = item.get("daily", {})
+        w_arr = np.array(d.get("wind_speed_10m_max", []), dtype=float)
+        g_arr = np.array(d.get("wind_gusts_10m_max", []), dtype=float)
+        dir_arr = np.array(d.get("wind_direction_10m_dominant", []), dtype=float)
+        if not len(w_arr):
+            continue
+        valid_dir = dir_arr[~np.isnan(dir_arr)]
+        if len(valid_dir):
+            rad = np.deg2rad(valid_dir)
+            dom_deg = float((np.rad2deg(np.arctan2(np.mean(np.sin(rad)), np.mean(np.cos(rad)))) + 360.0) % 360.0)
+        else:
+            dom_deg = float("nan")
+        rows.append(
+            dict(
+                lat=la,
+                lon=lo,
+                wind_max_kmh=round(float(np.nanmax(w_arr)), 1),
+                gust_max_kmh=round(float(np.nanmax(g_arr)), 1) if len(g_arr) else np.nan,
+                wind_dir_deg=round(dom_deg, 0) if not np.isnan(dom_deg) else np.nan,
+                wind_dir_card=_compass_dir(dom_deg),
+            )
+        )
+    return pd.DataFrame(rows)
